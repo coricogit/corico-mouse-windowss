@@ -30,6 +30,21 @@ internal sealed partial class PanelForm : Form
     private Switch _noAccel = null!;
     private Switch _startup = null!;
 
+    // Brought over from corico.mouse on Omarchy: battery forecast and chart, the stage dial,
+    // DPI per app, the polling rate's battery cost and the Advanced fold.
+    private readonly Watcher? _watcher;
+    private Label _forecast = null!;
+    private Label _forecastCaption = null!;
+    private BatteryChart _chart = null!;
+    private StageDial _dial = null!;
+    private FlowLayoutPanel _rules = null!;
+    private int _rulesWidth;
+    private string _rulesSignature = "";
+    private Label _pollingImpact = null!;
+    private Label _advancedSummary = null!;
+    private bool _advancedOpen;
+    private BatteryHistory _history = new();
+
     /// <summary>Controls that only make sense while the mouse answers (hidden when asleep or missing).</summary>
     private readonly List<Control> _mouseOnly = [];
 
@@ -39,7 +54,6 @@ internal sealed partial class PanelForm : Form
     private MouseState _state = MouseState.Of(MouseStatus.Loading);
     private int _editStage = -1;
     private bool _updating;
-    private bool _warnedLowBattery;
     private DateTime _hiddenAt;
     private bool _anchorBottom;
     private int _anchorEdge;
@@ -56,9 +70,11 @@ internal sealed partial class PanelForm : Form
 
     private int Width340 => Px(340);
 
-    public PanelForm(MouseService service)
+    public PanelForm(MouseService service, Watcher? watcher)
     {
         _service = service;
+        _watcher = watcher;
+        if (watcher is not null) _history = watcher.History;
         Text = "Dareu Mouse";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -147,8 +163,10 @@ internal sealed partial class PanelForm : Form
     {
         SuspendLayout();
         // Shared controls a theme did not place (e.g. Compact has no big battery label) have no parent: dispose them too.
-        foreach (var c in new Control[] { _subtitle, _battery, _status, _stagePills, _editLabel, _dpiSlider, _dpiBox, _pollingPills, _pollingNote, _speedSlider, _speedValue, _noAccel, _startup })
+        foreach (var c in new Control[] { _subtitle, _battery, _status, _stagePills, _editLabel, _dpiSlider, _dpiBox, _pollingPills, _pollingNote, _speedSlider, _speedValue, _noAccel, _startup,
+                     _forecast, _forecastCaption, _chart, _dial, _rules, _pollingImpact, _advancedSummary })
             if (c.Parent is null) c.Dispose();
+        _rulesSignature = "";
         var old = Controls.Cast<Control>().ToList();
         Controls.Clear();
         foreach (var c in old) c.Dispose();
@@ -217,18 +235,19 @@ internal sealed partial class PanelForm : Form
         _editLabel = NewLabel(Theme.Small, Theme.Muted);
         _editLabel.Margin = new Padding(0, Px(6), 0, 0);
 
+        // Logarithmic, like the Omarchy panel: 400 to 3200 DPI get most of the travel.
         _dpiSlider = new Slider
         {
-            Minimum = Protocol.DpiMin / Protocol.DpiStep,
-            Maximum = Protocol.DpiMax / Protocol.DpiStep,
-            SmallChange = 1,
-            LargeChange = 8,
+            Minimum = 0,
+            Maximum = DpiScale.Positions,
+            SmallChange = 15,
+            LargeChange = 80,
             AccessibleName = "DPI",
         };
         _dpiSlider.ValueChanged += (_, _) =>
         {
             if (_updating) return;
-            SetDpiControls(_dpiSlider.Value * Protocol.DpiStep, fromSlider: true);
+            SetDpiControls(DpiScale.FromSlider(_dpiSlider.Value), fromSlider: true);
         };
         _dpiBox = new NumericUpDown
         {
@@ -288,6 +307,195 @@ internal sealed partial class PanelForm : Form
             if (_updating) return;
             Try(() => Startup.Enabled = _startup.Checked);
         };
+
+        _forecast = NewLabel(Theme.Body, Theme.Text);
+        _forecast.Font = new Font(Theme.Body, FontStyle.Bold);
+        _forecastCaption = NewLabel(Theme.Small, Theme.Muted);
+        _chart = new BatteryChart { Margin = new Padding(0, Px(6), 0, 0) };
+        _dial = new StageDial { Margin = new Padding(0, Px(2), 0, Px(6)) };
+        _rules = Column();
+        _pollingImpact = NewLabel(Theme.Small, Theme.Muted);
+        _pollingImpact.Font = new Font(Theme.Small, FontStyle.Bold);
+        _advancedSummary = NewLabel(Theme.Small, Theme.Muted);
+        _noAccel.CheckedChanged += (_, _) => RenderAdvancedSummary();
+    }
+
+    // ---------- Pieces from the Omarchy panel ----------
+
+    /// <summary>How long the battery lasts at this charge's pace, the pace, and the last six days on a chart.</summary>
+    private Control BatteryBlock(int width, Color? background = null)
+    {
+        // A table, not a flowing column: each piece keeps its row while the others show and hide.
+        var block = new TableLayoutPanel
+        {
+            ColumnCount = 1, RowCount = 3, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(width, 0), MaximumSize = new Size(width, 0),
+            Margin = new Padding(0, Px(10), 0, 0), BackColor = Color.Transparent,
+        };
+        block.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (var i = 0; i < 3; i++) block.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _forecast.MaximumSize = _forecastCaption.MaximumSize = new Size(width, 0);
+        _chart.Size = new Size(width, Px(36));
+        _chart.BackColor = background ?? Theme.Background;
+        block.Controls.Add(_forecast, 0, 0);
+        block.Controls.Add(_forecastCaption, 0, 1);
+        block.Controls.Add(_chart, 0, 2);
+        return block;
+    }
+
+    /// <summary>The DPI stages on a dial.</summary>
+    private Control Dial(int width, int height = 86, Color? background = null)
+    {
+        _dial.Size = new Size(width, Px(height));
+        _dial.BackColor = background ?? Theme.Background;
+        return _dial;
+    }
+
+    /// <summary>The list of DPI rules per app, filled by RenderRules.</summary>
+    private Control RulesBlock(int width, int top = 16)
+    {
+        _rulesWidth = width;
+        _rules.MinimumSize = new Size(width, 0);
+        _rules.Margin = new Padding(0, Px(top), 0, 0);
+        _rules.Visible = _watcher is not null;
+        return _rules;
+    }
+
+    /// <summary>A line that folds away what is set once and left alone: polling rate and the Windows pointer.</summary>
+    private Control AdvancedFold(int width, Control body, int top = 14)
+    {
+        var arrow = NewLabel(Theme.Section, Theme.Kind == ThemeKind.Pixel ? Theme.Accent : Theme.Text);
+        var title = NewLabel(Theme.Section, Theme.Kind == ThemeKind.Pixel ? Theme.Accent : Theme.Text);
+        title.Text = Theme.Kind == ThemeKind.Pixel ? T.Advanced.ToUpper(CultureInfo.CurrentCulture) : T.Advanced;
+        title.Margin = new Padding(Px(6), 0, Px(10), 0);
+        _advancedSummary.AutoEllipsis = true;
+        _advancedSummary.Anchor = AnchorStyles.Right;
+        var row = Line(width, arrow, title, Spacer(), _advancedSummary);
+        row.Margin = new Padding(0, Px(top), 0, 0);
+        row.Cursor = Cursors.Hand;
+        row.AccessibleRole = AccessibleRole.PushButton;
+        row.AccessibleName = T.Advanced;
+        row.TabStop = true;
+
+        void Show()
+        {
+            arrow.Text = _advancedOpen ? "˅" : "›";
+            body.Visible = _advancedOpen;
+            _advancedSummary.Visible = !_advancedOpen;
+        }
+        void Toggle()
+        {
+            _advancedOpen = !_advancedOpen;
+            Show();
+            Render();
+        }
+        foreach (Control c in new Control[] { row, arrow, title, _advancedSummary })
+        {
+            c.Cursor = Cursors.Hand;
+            c.Click += (_, _) => Toggle();
+        }
+        row.KeyDown += (_, e) => { if (e.KeyCode is Keys.Enter or Keys.Space) Toggle(); };
+        Show();
+        return row;
+    }
+
+    private void RenderAdvancedSummary()
+    {
+        if (_advancedSummary is null || _speedSlider is null) return;
+        _advancedSummary.Text = T.AdvancedSummary(_state.Status == MouseStatus.Ok ? _state.Polling : 0, _speedSlider.Value, _noAccel.Checked);
+    }
+
+    /// <summary>Called by the tray when the watcher took a new battery reading.</summary>
+    public void OnHistoryChanged()
+    {
+        if (_watcher is null) return;
+        _history = _watcher.History;
+        if (Visible) Render();
+    }
+
+    private void RenderBattery()
+    {
+        var s = _state;
+        var ok = s.Status == MouseStatus.Ok;
+        var forecast = _history.Forecast();
+        var charging = ok && s.Charging;
+        if (_watcher is null || !ok || charging)
+        {
+            _forecast.Visible = _forecastCaption.Visible = false;
+        }
+        else if (forecast is not null)
+        {
+            _forecast.Text = T.BatteryLeft(forecast.HoursLeft);
+            _forecastCaption.Text = T.BatteryPerDay(forecast.PerDay);
+            _forecast.Visible = _forecastCaption.Visible = true;
+        }
+        else
+        {
+            _forecast.Visible = false;
+            _forecastCaption.Text = T.BatteryLearning;
+            _forecastCaption.Visible = true;
+        }
+        var points = _history.Hourly(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        _chart.Points = points;
+        _chart.Ahead = charging ? null : forecast;
+        _chart.Visible = _watcher is not null && points.Count > 1;
+        _chart.Invalidate();
+    }
+
+    private void RenderRules()
+    {
+        if (_watcher is null) return;
+        var s = _state;
+        var ok = s.Status == MouseStatus.Ok;
+        var rules = _watcher.Rules;
+        var app = _watcher.CurrentApp;
+        var canAdd = ok && app.Length > 0 && s.ActiveStage >= 0
+            && !rules.Any(r => r.Key == app && r.Value == s.ActiveStage);
+        var signature = string.Join(";", rules.Select(r => $"{r.Key}={r.Value}")) + "|" + (canAdd ? $"{app}:{s.ActiveStage}" : "")
+            + "|" + string.Join(",", s.Stages);
+        if (signature == _rulesSignature) return;
+        _rulesSignature = signature;
+
+        _rules.SuspendLayout();
+        while (_rules.Controls.Count > 0) _rules.Controls[0].Dispose();
+        _rules.Controls.Add(SectionHeader(T.Rules, null, _rulesWidth, top: 0));
+        var height = Theme.Kind == ThemeKind.Pixel ? Px(33) : Px(30);
+        foreach (var (ruleApp, stage) in rules)
+        {
+            var dpi = stage < s.Stages.Count ? s.Stages[stage] : 0;
+            var pill = new Pill
+            {
+                Text = T.RuleItem(ruleApp, dpi), Width = _rulesWidth, Height = height, BackColor = _rules.BackColor == Color.Transparent ? Theme.Background : _rules.BackColor,
+                Margin = new Padding(0, 0, 0, Px(4)), AccessibleDescription = T.RulesHint, Active = ruleApp == app,
+                Outlined = Theme.Kind is ThemeKind.Fluent or ThemeKind.Cards,
+            };
+            pill.MouseUp += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Left && s.Stages.Count > 0) SetRule(ruleApp, (stage + 1) % s.Stages.Count);
+                else if (e.Button == MouseButtons.Right) SetRule(ruleApp, null);
+            };
+            _rules.Controls.Add(pill);
+        }
+        if (canAdd)
+        {
+            var add = new Pill
+            {
+                Text = T.RuleAdd(app, s.Stages[s.ActiveStage]), Width = _rulesWidth, Height = height, Outlined = Theme.Kind != ThemeKind.Pixel,
+                BackColor = Theme.Kind is ThemeKind.Fluent or ThemeKind.Cards ? Theme.Surface : Theme.Background, Margin = new Padding(0, 0, 0, Px(4)),
+            };
+            var stageToAdd = s.ActiveStage;
+            add.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) SetRule(app, stageToAdd); };
+            _rules.Controls.Add(add);
+        }
+        _rules.Controls.Add(Note(rules.Count > 0 ? T.RulesHint : T.RulesEmpty, _rulesWidth));
+        _rules.ResumeLayout(true);
+    }
+
+    private void SetRule(string app, int? stage)
+    {
+        Try(() => _watcher?.SetRule(app, stage));
+        _rulesSignature = "";
+        BeginInvoke(Render);   // not from inside the pill's own click handler, which is being disposed
     }
 
     private FlowLayoutPanel NewRow()
@@ -321,16 +529,24 @@ internal sealed partial class PanelForm : Form
         return label;
     }
 
-    /// <summary>Small upper-case section title with an optional hint on the right.</summary>
-    private Control SectionHeader(string text, string? hint, int width, int top = 16)
+    /// <summary>
+    /// Section title with an optional hint on the right. Sentence case like Omarchy's own panels
+    /// ("Polling rate · Hz"); only the pixel font, which has capitals alone, writes it in capitals.
+    /// </summary>
+    private Control SectionHeader(string text, string? hint, int width, int top = 16, Control? hintControl = null)
     {
         var row = new TableLayoutPanel { ColumnCount = 2, MinimumSize = new Size(width, 0), MaximumSize = new Size(width, 0), AutoSize = true, Margin = new Padding(0, Px(top), 0, Px(6)), BackColor = Color.Transparent };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var label = NewLabel(Theme.Section, Theme.Kind == ThemeKind.Pixel ? Theme.Accent : Theme.Kind == ThemeKind.Fluent ? Theme.Text : Theme.Muted);
-        label.Text = Theme.Kind == ThemeKind.Fluent ? text : text.ToUpper(CultureInfo.CurrentCulture);
+        label.Text = Theme.Kind == ThemeKind.Pixel ? text.ToUpper(CultureInfo.CurrentCulture) : text;
         row.Controls.Add(label, 0, 0);
-        if (hint is not null)
+        if (hintControl is not null)
+        {
+            hintControl.Anchor = AnchorStyles.Right;
+            row.Controls.Add(hintControl, 1, 0);
+        }
+        else if (hint is not null)
         {
             var h = NewLabel(Theme.Small, Theme.Muted);
             h.Text = hint;
@@ -421,6 +637,8 @@ internal sealed partial class PanelForm : Form
 
     public void ShowPanel()
     {
+        if (_watcher is not null) _history = _watcher.History;
+        _rulesSignature = "";   // the app you came from may be another one now
         LoadPointer();
         _updating = true;
         _startup.Checked = SafeGet(() => Startup.Enabled);
@@ -523,17 +741,9 @@ internal sealed partial class PanelForm : Form
         if (state.Status == MouseStatus.Ok)
         {
             if (_editStage >= state.Stages.Count) _editStage = -1;
-            if (state.Charging || state.Battery > 20) _warnedLowBattery = false;
         }
         Render();
         StateChanged?.Invoke(state);
-    }
-
-    public bool ShouldWarnLowBattery()
-    {
-        if (_state.Status != MouseStatus.Ok || _state.Charging || _state.Battery > 15 || _warnedLowBattery) return false;
-        _warnedLowBattery = true;
-        return true;
     }
 
     private int ShownStage => _editStage >= 0 ? _editStage : _state.ActiveStage;
@@ -542,11 +752,12 @@ internal sealed partial class PanelForm : Form
     {
         dpi = Protocol.ClampDpi(dpi);
         _updating = true;
-        if (!fromSlider) _dpiSlider.Value = dpi / Protocol.DpiStep;
+        if (!fromSlider) _dpiSlider.Value = DpiScale.ToSlider(dpi);
         _dpiBox.Value = dpi;
         _updating = false;
         var stage = ShownStage;
         if (stage >= 0 && stage < _stagePills.Controls.Count) _stagePills.Controls[stage].Text = FormatDpi(dpi);
+        if (_state.Status == MouseStatus.Ok) _dial.Set(_state.Stages, _state.ActiveStage, dpi);
         _renderTheme?.Invoke();
         _dpiDebounce.Stop();
         _dpiDebounce.Start();
@@ -656,7 +867,10 @@ internal sealed partial class PanelForm : Form
         {
             RenderStages();
             RenderPolling();
+            RenderRules();
         }
+        RenderBattery();
+        RenderAdvancedSummary();
         _renderTheme?.Invoke();
         ResumeLayout(true);
     }
@@ -696,9 +910,11 @@ internal sealed partial class PanelForm : Form
         if (!_dpiDebounce.Enabled && stage >= 0)
         {
             _updating = true;
-            _dpiSlider.Value = s.Stages[stage] / Protocol.DpiStep;
+            _dpiSlider.Value = DpiScale.ToSlider(s.Stages[stage]);
             _dpiBox.Value = s.Stages[stage];
             _updating = false;
+            // The dial follows the active stage, or the stage being edited when it is another one.
+            _dial.Set(s.Stages, s.ActiveStage, _editStage >= 0 ? s.Stages[stage] : null);
         }
     }
 
@@ -725,9 +941,15 @@ internal sealed partial class PanelForm : Form
         }
         foreach (Pill pill in _pollingPills.Controls) pill.Active = (int)pill.Tag! == s.Polling;
 
-        _pollingNote.Text = s.Polling > 1000 ? T.PollingWarning : s.Wired ? T.WiredPollingNote : "";
-        _pollingNote.ForeColor = s.Polling > 1000 ? Theme.Warning : Theme.Muted;
+        _pollingNote.Text = s.Polling >= 2000 ? T.PollingWarning : s.Wired ? T.WiredPollingNote : "";
+        _pollingNote.ForeColor = s.Polling >= 2000 ? Theme.Warning : Theme.Muted;
         _pollingNote.Visible = _pollingNote.Text.Length > 0;
+
+        // What this rate costs in battery, next to the section title.
+        var impact = Core.Polling.Impact(s.Polling);
+        _pollingImpact.Text = T.Impact(impact);
+        _pollingImpact.ForeColor = impact == PollingImpact.High ? Theme.Urgent
+            : s.Polling <= 250 ? Theme.Accent : Theme.Muted;
     }
 
     // ---------- Helpers ----------

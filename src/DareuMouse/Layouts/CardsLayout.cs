@@ -2,19 +2,18 @@ using DareuMouse.Core;
 
 namespace DareuMouse;
 
-/// <summary>Cards: battery ring, the DPI in big with − and +, and the Windows pointer folded away.</summary>
+/// <summary>Cards: battery ring, the DPI on a dial with − and +, and what is set once folded under Advanced.</summary>
 internal sealed partial class PanelForm
 {
-    private bool _pointerOpen;
-
     private Control BuildCards()
     {
         var w = Width340;
         var column = Column(w);
         var pad = Px(16);
         var gap = Px(10);
+        var inner = w - pad * 2;
 
-        // Header: battery ring, name and connection.
+        // Header: battery ring, name and connection; how long the battery lasts under them.
         var ring = new BatteryRing { Size = new Size(Px(64), Px(64)), Margin = new Padding(0, 0, Px(14), 0) };
         var title = NewLabel(Theme.Title, Theme.Text);
         title.Text = T.Title;
@@ -23,32 +22,33 @@ internal sealed partial class PanelForm
         names.Controls.Add(title);
         names.Controls.Add(_subtitle);
         var header = Line(w, ring, names);
-        header.Margin = new Padding(Px(4), 0, 0, Px(4));
+        header.Margin = new Padding(Px(4), 0, 0, 0);
         column.Controls.Add(header);
+        var batteryBlock = BatteryBlock(w - Px(8));
+        batteryBlock.Margin = new Padding(Px(4), Px(8), 0, Px(4));
+        column.Controls.Add(batteryBlock);
         column.Controls.Add(_status);
 
-        // DPI card: big number, − and +, stage bars, exact value.
+        // DPI card: the dial between − and +, stage pills, exact value.
         var dpi = new Card(w, pad) { Margin = new Padding(0, Px(8), 0, 0) };
-        var inner = dpi.Inner;
         var dpiTitle = NewLabel(Theme.Section, Theme.Muted);
-        dpiTitle.Text = "DPI";
+        dpiTitle.Text = T.Dpi;
         var stageInfo = NewLabel(Theme.Small, Theme.Muted);
         stageInfo.Anchor = AnchorStyles.Right;
         dpi.Controls.Add(Line(inner, dpiTitle, Spacer(), stageInfo));
 
         var minus = RoundButton("−", T.PreviousStage, () => StepStageAsync(-1));
         var plus = RoundButton("+", T.NextStage, () => StepStageAsync(1));
-        var big = new Label
-        {
-            AutoSize = false, Height = Px(64), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-            Font = Theme.Display, ForeColor = Theme.Accent, BackColor = Color.Transparent, Margin = Padding.Empty,
-        };
-        var bigRow = new TableLayoutPanel { ColumnCount = 3, MinimumSize = new Size(inner, 0), MaximumSize = new Size(inner, 0), AutoSize = true, Margin = new Padding(0, Px(6), 0, Px(8)), BackColor = Color.Transparent };
+        var dial = Dial(inner - Px(44) * 2, height: 92, background: Theme.Surface);
+        dial.Anchor = AnchorStyles.None;
+        dial.Margin = Padding.Empty;
+        var bigRow = new TableLayoutPanel { ColumnCount = 3, MinimumSize = new Size(inner, 0), MaximumSize = new Size(inner, 0), AutoSize = true, Margin = new Padding(0, Px(4), 0, Px(8)), BackColor = Color.Transparent };
         bigRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bigRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bigRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        minus.Anchor = plus.Anchor = AnchorStyles.Bottom;
         bigRow.Controls.Add(minus, 0, 0);
-        bigRow.Controls.Add(big, 1, 0);
+        bigRow.Controls.Add(dial, 1, 0);
         bigRow.Controls.Add(plus, 2, 0);
         dpi.Controls.Add(bigRow);
 
@@ -62,34 +62,31 @@ internal sealed partial class PanelForm
         _mouseOnly.Add(dpi);
         column.Controls.Add(dpi);
 
-        // Polling card.
-        var polling = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
-        var pollTitle = NewLabel(Theme.Section, Theme.Muted);
-        pollTitle.Text = T.Polling.ToUpperInvariant();
-        polling.Controls.Add(pollTitle);
+        // DPI per app.
+        var rules = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0), Visible = _watcher is not null };
+        _rules.BackColor = Theme.Surface;
+        rules.Controls.Add(RulesBlock(inner, top: 0));
+        if (_watcher is not null) _mouseOnly.Add(rules);
+        column.Controls.Add(rules);
+
+        // Advanced: polling rate and the Windows pointer, one line that opens.
+        var advancedCard = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
+        var body = Column(inner);
+        _advancedSummary.BackColor = Theme.Surface;
+        advancedCard.Controls.Add(AdvancedFold(inner, body, top: 0));
+        advancedCard.Controls.Add(body);
+
+        var polling = Column(inner);
+        polling.Controls.Add(SectionHeader(T.Polling, null, inner, top: 12, hintControl: _pollingImpact));
         SizeRow(_pollingPills, inner, Px(36));
-        _pollingPills.Margin = new Padding(0, Px(8), 0, 0);
+        _pollingPills.BackColor = Theme.Track;
         polling.Controls.Add(_pollingPills);
         _pollingNote.MaximumSize = new Size(inner, 0);
         polling.Controls.Add(_pollingNote);
         _mouseOnly.Add(polling);
-        column.Controls.Add(polling);
+        body.Controls.Add(polling);
 
-        // Windows pointer: one line that opens to the settings.
-        var pointer = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
-        var pointerTitle = NewLabel(Theme.Section, Theme.Muted);
-        pointerTitle.Text = T.Pointer.ToUpperInvariant();
-        var summary = NewLabel(Theme.Body, Theme.Text);
-        summary.Margin = new Padding(0, Px(3), 0, 0);
-        var names2 = Column();
-        names2.Controls.Add(pointerTitle);
-        names2.Controls.Add(summary);
-        var chevron = new Pill { Text = "›", Width = Px(32), Height = Px(32), BackColor = Theme.Surface, AccessibleName = T.Pointer, Font = Theme.Title, Anchor = AnchorStyles.Right };
-        var toggleRow = Line(inner, names2, Spacer(), chevron);
-        pointer.Controls.Add(toggleRow);
-
-        var body = Column(inner);
-        body.Margin = new Padding(0, Px(10), 0, 0);
+        body.Controls.Add(SectionHeader(T.Pointer, T.SpeedHint, inner, top: 14));
         var speedLabel = NewLabel(Theme.Body, Theme.Text);
         speedLabel.Text = T.Speed;
         speedLabel.Margin = new Padding(0, 0, Px(10), 0);
@@ -103,23 +100,7 @@ internal sealed partial class PanelForm
         var note = Note(T.PointerNote, inner - Px(24));
         note.Margin = new Padding(Px(24), 0, 0, 0);
         body.Controls.Add(note);
-        body.Visible = _pointerOpen;
-        pointer.Controls.Add(body);
-        column.Controls.Add(pointer);
-
-        void TogglePointer()
-        {
-            _pointerOpen = !_pointerOpen;
-            body.Visible = _pointerOpen;
-            chevron.Text = _pointerOpen ? "˅" : "›";
-        }
-        chevron.Text = _pointerOpen ? "˅" : "›";
-        chevron.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) TogglePointer(); };
-        foreach (var c in new Control[] { toggleRow, names2, pointerTitle, summary })
-        {
-            c.Cursor = Cursors.Hand;
-            c.Click += (_, _) => TogglePointer();
-        }
+        column.Controls.Add(advancedCard);
 
         var footer = Footer(w - Px(8));
         footer.Margin = new Padding(Px(4), Px(12), 0, 0);
@@ -133,12 +114,7 @@ internal sealed partial class PanelForm
             ring.Battery = ok ? s.Battery : 0;
             ring.Charging = ok && s.Charging;
             ring.Invalidate();
-            if (ok)
-            {
-                big.Text = FormatDpi((int)_dpiBox.Value);
-                stageInfo.Text = T.StageOf(ShownStage + 1, s.Stages.Count);
-            }
-            summary.Text = T.PointerSummary(_speedSlider.Value, _noAccel.Checked);
+            if (ok) stageInfo.Text = T.StageOf(ShownStage + 1, s.Stages.Count);
         };
         return column;
     }

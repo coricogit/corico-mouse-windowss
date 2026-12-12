@@ -16,6 +16,9 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        // The watcher posts to the UI thread and its foreground hook needs this thread's message loop.
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        if (args.Contains("--demo")) Store.UseDemoFolder();
         var service = args.Contains("--demo")
             ? DemoService()
             : new MouseService(WinHid.OpenDareuChannels);
@@ -37,13 +40,16 @@ internal static class Program
 internal sealed class TrayContext : ApplicationContext
 {
     private readonly PanelForm _panel;
+    private readonly Watcher _watcher;
+    private readonly StageOsd _osd = new();
     private readonly NotifyIcon _tray = new();
     private Icon? _icon;
     private readonly ToolStripMenuItem _themeMenu;
 
     public TrayContext(MouseService service, bool startHidden)
     {
-        _panel = new PanelForm(service);
+        _watcher = new Watcher(service);
+        _panel = new PanelForm(service, _watcher);
         var menu = new ContextMenuStrip();
         menu.Items.Add(T.Open, null, (_, _) => _panel.ShowPanel());
         menu.Items.Add(T.Refresh, null, async (_, _) => await _panel.RefreshAsync());
@@ -67,8 +73,33 @@ internal sealed class TrayContext : ApplicationContext
         _panel.ExitRequested += ExitThread;
         _panel.ThemeChanged += () => SetIcon(_panel.State);
         _ = _panel.Handle; // create the window so timers and callbacks have a thread to run on
+        _watcher.StageChanged += OnStageChanged;
+        _watcher.LowBattery += OnLowBattery;
+        _watcher.HistoryChanged += _panel.OnHistoryChanged;
+        _watcher.Start();
         if (startHidden) _ = _panel.RefreshAsync();
         else _panel.ShowPanel();
+    }
+
+    /// <summary>The stage changed from the mouse's button or a rule: show it on screen, like the OSD on Omarchy.</summary>
+    private void OnStageChanged(StageChange change)
+    {
+        // With the panel open the change is already in front of you.
+        if (!_panel.Visible)
+        {
+            var text = change.App.Length > 0 ? T.OsdApp(change.App, change.Dpi) : T.OsdStage(change.Dpi, change.Index + 1, change.Count);
+            _osd.ShowChange(text, change.Index, change.Count);
+        }
+        _ = _panel.RefreshAsync();
+    }
+
+    /// <summary>Once per discharge: at 15 %, or earlier when the forecast says under 12 hours.</summary>
+    private void OnLowBattery(BatteryNotice notice)
+    {
+        var body = notice.HoursLeft is double h && h > 0
+            ? T.LowBatteryForecast(notice.Percent, Math.Max(1, (int)Math.Round(h)))
+            : T.LowBattery(notice.Percent);
+        _tray.ShowBalloonTip(8000, T.LowBatteryTitle, body, ToolTipIcon.Warning);
     }
 
     private void OnState(MouseState state)
@@ -83,9 +114,6 @@ internal sealed class TrayContext : ApplicationContext
             _ => "Dareu A950",
         };
         _tray.Text = text.Length > 127 ? text[..127] : text;
-
-        if (_panel.ShouldWarnLowBattery())
-            _tray.ShowBalloonTip(8000, T.LowBatteryTitle, T.LowBattery(state.Battery), ToolTipIcon.Warning);
     }
 
     private void SetIcon(MouseState state)
@@ -99,6 +127,8 @@ internal sealed class TrayContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        _watcher.Dispose();
+        _osd.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         _icon?.Dispose();

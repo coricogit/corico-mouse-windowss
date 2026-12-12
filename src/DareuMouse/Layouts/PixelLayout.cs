@@ -29,39 +29,51 @@ internal sealed partial class PanelForm
         _mouseOnly.Add(batteryRow);
         var header = Line(w, mouse, info);
         column.Controls.Add(header);
+
+        // Battery first: how long it lasts and the last days.
+        column.Controls.Add(BatteryBlock(w));
         column.Controls.Add(_status);
         column.Controls.Add(Dashes(w, top: 14));
 
-        // Mouse settings.
+        // DPI: the dial, the stages and the slider; then DPI per app.
         var mouseColumn = Column(w);
         mouseColumn.Controls.Add(SectionHeader(T.Dpi, T.DpiHint, w, top: 10));
+        mouseColumn.Controls.Add(Dial(w));
         SizeRow(_stagePills, w);
         mouseColumn.Controls.Add(_stagePills);
         mouseColumn.Controls.Add(_editLabel);
         _dpiSlider.Margin = new Padding(0, Px(6), Px(10), 0);
         _dpiBox.Margin = new Padding(0, Px(6), 0, 0);
         mouseColumn.Controls.Add(Line(w, _dpiSlider, _dpiBox));
-        mouseColumn.Controls.Add(SectionHeader(T.Polling, null, w));
-        SizeRow(_pollingPills, w);
-        mouseColumn.Controls.Add(_pollingPills);
-        mouseColumn.Controls.Add(_pollingNote);
+        mouseColumn.Controls.Add(RulesBlock(w));
         _mouseOnly.Add(mouseColumn);
         column.Controls.Add(mouseColumn);
+        column.Controls.Add(Dashes(w, top: 14));
 
-        // Windows pointer.
-        column.Controls.Add(SectionHeader(T.Pointer, T.SpeedHint, w));
+        // Advanced: polling rate and the Windows pointer, set once and left alone.
+        var advanced = Column(w);
+        var pollingPart = Column(w);
+        pollingPart.Controls.Add(SectionHeader(T.Polling, null, w, top: 10, hintControl: _pollingImpact));
+        SizeRow(_pollingPills, w);
+        pollingPart.Controls.Add(_pollingPills);
+        pollingPart.Controls.Add(_pollingNote);
+        _mouseOnly.Add(pollingPart);
+        advanced.Controls.Add(pollingPart);
+        advanced.Controls.Add(SectionHeader(T.Pointer, T.SpeedHint, w));
         var speedLabel = NewLabel(Theme.Body, Theme.Text);
         speedLabel.Text = T.Speed;
         speedLabel.Margin = new Padding(0, 0, Px(10), 0);
         _speedValue.MinimumSize = new Size(Px(110), 0);
         _speedValue.Margin = new Padding(Px(8), 0, 0, 0);
-        column.Controls.Add(Line(w, speedLabel, _speedSlider, _speedValue));
+        advanced.Controls.Add(Line(w, speedLabel, _speedSlider, _speedValue));
         _noAccel.Width = w;
         _noAccel.Margin = new Padding(0, Px(6), 0, 0);
-        column.Controls.Add(_noAccel);
+        advanced.Controls.Add(_noAccel);
         var note = Note(T.PointerNote, w - Px(24));
         note.Margin = new Padding(Px(24), 0, 0, 0);
-        column.Controls.Add(note);
+        advanced.Controls.Add(note);
+        column.Controls.Add(AdvancedFold(w, advanced, top: 10));
+        column.Controls.Add(advanced);
 
         column.Controls.Add(Dashes(w, top: 14, bottom: 8));
         column.Controls.Add(Footer(w));

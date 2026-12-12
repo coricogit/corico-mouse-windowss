@@ -24,11 +24,20 @@ internal sealed partial class PanelForm
         column.Controls.Add(header);
         _status.Margin = new Padding(Px(4), Px(4), 0, Px(6));
         column.Controls.Add(_status);
+        var inner = w - pad * 2;
 
-        // DPI card.
-        var dpi = new Card(w, pad) { Margin = new Padding(0, Px(8), 0, 0) };
-        var inner = dpi.Inner;
+        // Battery first: how long it lasts and the last days.
+        var battery = new Card(w, pad) { Margin = new Padding(0, Px(8), 0, 0) };
+        var batteryBlock = BatteryBlock(inner, Theme.Surface);
+        batteryBlock.Margin = Padding.Empty;
+        battery.Controls.Add(batteryBlock);
+        _mouseOnly.Add(battery);
+        column.Controls.Add(battery);
+
+        // DPI card: the dial, the stages and the slider.
+        var dpi = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
         dpi.Controls.Add(SectionHeader(T.Dpi, T.DpiHint, inner, top: 0));
+        dpi.Controls.Add(Dial(inner, background: Theme.Surface));
         SizeRow(_stagePills, inner);
         dpi.Controls.Add(_stagePills);
         dpi.Controls.Add(_editLabel);
@@ -39,18 +48,34 @@ internal sealed partial class PanelForm
         _mouseOnly.Add(dpi);
         column.Controls.Add(dpi);
 
-        // Polling card.
-        var polling = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
-        polling.Controls.Add(SectionHeader(T.Polling, null, inner, top: 0));
+        // DPI per app.
+        var rules = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0), Visible = _watcher is not null };
+        _rules.BackColor = Theme.Surface;
+        rules.Controls.Add(RulesBlock(inner, top: 0));
+        if (_watcher is not null) _mouseOnly.Add(rules);
+        column.Controls.Add(rules);
+
+        // Advanced card: polling rate and the pointer, folded until opened.
+        var advancedCard = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
+        var advanced = Column(inner);
+        _advancedSummary.BackColor = Theme.Surface;
+        advancedCard.Controls.Add(AdvancedFold(inner, advanced, top: 0));
+        advancedCard.Controls.Add(advanced);
+        column.Controls.Add(advancedCard);
+
+        var polling = Column(inner);
+        polling.Controls.Add(SectionHeader(T.Polling, null, inner, top: 12, hintControl: _pollingImpact));
         SizeRow(_pollingPills, inner);
+        _pollingPills.BackColor = Theme.Track;
         polling.Controls.Add(_pollingPills);
         polling.Controls.Add(_pollingNote);
         _pollingNote.MaximumSize = new Size(inner, 0);
         _mouseOnly.Add(polling);
-        column.Controls.Add(polling);
+        advanced.Controls.Add(polling);
+        advanced.Controls.Add(Rule(inner));
 
-        // Pointer card: speed, acceleration, start with Windows, separated by lines.
-        var pointer = new Card(w, pad) { Margin = new Padding(0, gap, 0, 0) };
+        // The pointer: speed and acceleration, separated by a line.
+        var pointer = advanced;
         var speedTitle = NewLabel(Theme.Body, Theme.Text);
         speedTitle.Text = T.PointerSpeed;
         _speedValue.Font = Theme.Small;
@@ -77,7 +102,6 @@ internal sealed partial class PanelForm
         _startup.Width = inner;
         _startup.Margin = Padding.Empty;
         pointer.Controls.Add(_startup);
-        column.Controls.Add(pointer);
 
         var footer = Footer(w - Px(8), withStartup: false);
         footer.Margin = new Padding(Px(4), Px(12), 0, 0);

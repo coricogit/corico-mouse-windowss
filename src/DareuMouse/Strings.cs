@@ -20,8 +20,8 @@ internal static class T
     public static string Dpi => "DPI";
     public static string DpiHint => S("Clic: usar · Clic derecho: editar", "Click: use · Right-click: edit");
     public static string EditingStage(int stage) => S($"Editando el nivel {stage}", $"Editing stage {stage}");
-    public static string Polling => S("Frecuencia de sondeo", "Polling rate");
-    public static string PollingWarning => S("Por encima de 1000 Hz la batería dura bastante menos.", "Above 1000 Hz the battery drains much faster.");
+    public static string Polling => S("Polling · Hz", "Polling rate · Hz");
+    public static string PollingWarning => S("Por encima de 1000 Hz la batería dura varias veces menos.", "Above 1000 Hz the battery drains several times faster.");
     public static string WiredPollingNote => S("Por cable el máximo es 1000 Hz.", "Over the cable the maximum is 1000 Hz.");
     public static string Pointer => S("Puntero de Windows", "Windows pointer");
     public static string Speed => S("Velocidad", "Speed");
@@ -61,4 +61,51 @@ internal static class T
     public static string TileCopyCaption => S("Diagnóstico", "Diagnostics");
     public static string LowBatteryTitle => S("Batería baja", "Low battery");
     public static string LowBattery(int percent) => S($"Al mouse le queda {percent} %. Conéctalo para cargarlo.", $"The mouse has {percent}% left. Plug it in to charge.");
+    public static string LowBatteryForecast(int percent, int hours) => S(
+        $"Queda {percent} %, unas {hours} h al ritmo de esta carga. Conéctalo para cargarlo.",
+        $"{percent}% left, about {hours} h at this charge's pace. Plug it in to charge.");
+
+    // Battery forecast, as the Omarchy panel says it.
+    public static string BatteryLeft(double hoursLeft)
+    {
+        var h = Math.Max(1, (int)Math.Round(hoursLeft));
+        if (h >= 48)
+        {
+            var d = (int)Math.Round(h / 24.0);
+            return S($"Unos {d} días más", $"About {d} days more");
+        }
+        return S($"Unas {h} h más", $"About {h} h more");
+    }
+    public static string BatteryPerDay(double perDay) => S(
+        $"al ritmo de esta carga · unos {Math.Round(perDay):0} % al día",
+        $"at this charge's pace · about {Math.Round(perDay):0}% a day");
+    public static string BatteryLearning => S(
+        "Aprendiendo cuánto dura: hacen falta unas horas sin cargarlo.",
+        "Learning how long it lasts: it needs a few hours off the charger.");
+
+    // DPI per app.
+    public static string Rules => S("DPI por app", "DPI per app");
+    public static string RuleItem(string app, int dpi) => $"{app} · {dpi:N0} DPI";
+    public static string RuleAdd(string app, int dpi) => S($"+  {dpi:N0} DPI en {app}", $"+  {dpi:N0} DPI in {app}");
+    public static string RulesHint => S("Clic cambia el nivel DPI de esa app · clic derecho la quita.", "Click a rule to cycle its DPI stage · right-click to remove.");
+    public static string RulesEmpty => S(
+        "Elige un nivel y añádelo para la app en la que estás: el mouse cambiará a él ahí y volverá al salir.",
+        "Pick a stage and add it for the app you're in: the mouse switches to it there and back when you leave.");
+
+    // On-screen notice when the stage changes.
+    public static string OsdStage(int dpi, int stage, int count) => $"{dpi:N0} DPI · {stage}/{count}";
+    public static string OsdApp(string app, int dpi) => $"{(app.Length > 14 ? app[..14] : app)} · {dpi:N0} DPI";
+
+    // Advanced: what is set once and left alone.
+    public static string Advanced => S("Avanzado", "Advanced");
+    public static string AdvancedSummary(int hz, int speed, bool noAccel) =>
+        (hz > 0 ? $"{hz:N0} Hz · " : "") + S($"velocidad {speed} · {(noAccel ? "sin aceleración" : "con aceleración")}",
+                                             $"speed {speed} · {(noAccel ? "no acceleration" : "acceleration")}");
+    public static string Impact(DareuMouse.Core.PollingImpact impact) => impact switch
+    {
+        DareuMouse.Core.PollingImpact.High => S("Alto consumo de batería", "High battery drain"),
+        DareuMouse.Core.PollingImpact.Balanced => S("Equilibrado", "Balanced"),
+        DareuMouse.Core.PollingImpact.Extended => S("Batería extendida", "Extended battery"),
+        _ => S("Batería máxima (eco)", "Maximum battery (eco)"),
+    };
 }

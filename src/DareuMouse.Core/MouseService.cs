@@ -17,6 +17,9 @@ public sealed record MouseState(
         new(status, false, 0, false, 0, [], [], -1, error);
 }
 
+/// <summary>Stages, the active stage and, when read, the battery.</summary>
+public sealed record QuickState(IReadOnlyList<int> Stages, int ActiveStage, int? Battery, bool Charging);
+
 /// <summary>
 /// Opens the Dareu command channel for each operation and closes it afterwards,
 /// so unplugging the receiver or switching to the cable never leaves a stale
@@ -34,7 +37,27 @@ public sealed class MouseService(Func<IReadOnlyList<IHidChannel>> openChannels)
 
     public MouseState SetStageDpi(int stage, int dpi) => Run(client => { client.SetStageDpi(stage, dpi); return client.ReadState(); });
 
-    private MouseState Run(Func<MouseClient, MouseState> operation)
+    /// <summary>
+    /// The short look the background watcher takes every few seconds: the stages and the active one,
+    /// and the battery when asked. Null while the mouse is asleep, missing or not answering.
+    /// </summary>
+    public QuickState? ReadQuick(bool withBattery) => Run<QuickState?>(client =>
+    {
+        client.EnsureOnline();
+        var dpi = client.ReadDpi();
+        if (!withBattery) return new QuickState(dpi.Stages, dpi.ActiveStage, null, false);
+        var (battery, charging) = client.ReadBattery();
+        return new QuickState(dpi.Stages, dpi.ActiveStage, battery, charging);
+    }, (_, _) => null, (_, _) => null);
+
+    /// <summary>Switches the active stage without reading the rest of the state.</summary>
+    public bool TrySetActiveStage(int stage) =>
+        Run(client => { client.SetActiveStage(stage); return true; }, (_, _) => false, (_, _) => false);
+
+    private MouseState Run(Func<MouseClient, MouseState> operation) =>
+        Run(operation, (status, error) => MouseState.Of(status, error), (client, e) => client.ReadState() with { Error = e.Message });
+
+    private T Run<T>(Func<MouseClient, T> operation, Func<MouseStatus, string?, T> fail, Func<MouseClient, MouseException, T> rejected)
     {
         lock (_gate)
         {
@@ -45,7 +68,7 @@ public sealed class MouseService(Func<IReadOnlyList<IHidChannel>> openChannels)
             }
             catch (Exception e)
             {
-                return MouseState.Of(MouseStatus.Error, e.Message);
+                return fail(MouseStatus.Error, e.Message);
             }
 
             var clients = channels
@@ -55,7 +78,7 @@ public sealed class MouseService(Func<IReadOnlyList<IHidChannel>> openChannels)
                 .ToList();
             try
             {
-                if (clients.Count == 0) return MouseState.Of(MouseStatus.NoDevice);
+                if (clients.Count == 0) return fail(MouseStatus.NoDevice, null);
                 var sawAsleep = false;
                 string? lastError = null;
                 foreach (var client in clients)
@@ -72,7 +95,7 @@ public sealed class MouseService(Func<IReadOnlyList<IHidChannel>> openChannels)
                     catch (MouseException e) when (e.Code == "rejected")
                     {
                         // The mouse answered but refused the change: report its current state with the reason.
-                        try { return client.ReadState() with { Error = e.Message }; }
+                        try { return rejected(client, e); }
                         catch (Exception inner) { lastError = inner.Message; }
                     }
                     catch (Exception e)
@@ -80,8 +103,8 @@ public sealed class MouseService(Func<IReadOnlyList<IHidChannel>> openChannels)
                         lastError = e.Message;
                     }
                 }
-                if (lastError is not null) return MouseState.Of(MouseStatus.Error, lastError);
-                return MouseState.Of(sawAsleep ? MouseStatus.Asleep : MouseStatus.NoDevice);
+                if (lastError is not null) return fail(MouseStatus.Error, lastError);
+                return fail(sawAsleep ? MouseStatus.Asleep : MouseStatus.NoDevice, null);
             }
             finally
             {

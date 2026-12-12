@@ -45,6 +45,11 @@ internal sealed partial class PanelForm
             tiles[i].Margin = new Padding(0, 0, i % 3 < 2 ? gap : 0, i < 3 ? gap : 0);
             grid.Controls.Add(tiles[i], i % 3, i / 3);
         }
+        // Battery first: how long it lasts and the last days, above the tiles.
+        var batteryBlock = BatteryBlock(w);
+        batteryBlock.Margin = new Padding(0, 0, 0, Px(10));
+        _mouseOnly.Add(batteryBlock);
+        column.Controls.Add(batteryBlock);
         column.Controls.Add(grid);
         column.Controls.Add(_status);
 
@@ -76,12 +81,16 @@ internal sealed partial class PanelForm
         exact.Margin = new Padding(0, Px(6), 0, 0);
         var exactRow = Line(w, exact, Spacer(), _dpiBox);
         more.Controls.Add(exactRow);
-        var pollHeader = SectionHeader(T.Polling, null, w);
+        var rules = RulesBlock(w);
+        more.Controls.Add(rules);
+        var pollHeader = SectionHeader(T.Polling, null, w, hintControl: _pollingImpact);
         more.Controls.Add(pollHeader);
         SizeRow(_pollingPills, w);
         more.Controls.Add(_pollingPills);
         more.Controls.Add(_pollingNote);
-        Control[] mouseParts = [dpiHeader, _stagePills, exactRow, pollHeader, _pollingPills];
+        Control[] mouseParts = _watcher is null
+            ? [dpiHeader, _stagePills, exactRow, pollHeader, _pollingPills]
+            : [dpiHeader, _stagePills, exactRow, rules, pollHeader, _pollingPills];
 
         more.Controls.Add(SectionHeader(T.Pointer, T.SpeedHint, w));
         var speedLabel = NewLabel(Theme.Body, Theme.Text);
